@@ -115,9 +115,10 @@ No menu do usuário (canto superior direito) aparece **Trocar loja**. A troca:
 
 1. chama `POST /api/manage-users` com `{ action: 'switch_loja', newUser: { loja } }`;
 2. o servidor valida que a loja existe e está ativa (`lojaAtiva`);
-3. **re-assina o token** com a nova loja (preservando o prazo que ainda resta);
-4. o frontend grava o novo token e **recarrega a página** — todas as telas
-   voltam a buscar os dados da nova loja.
+3. **re-assina o token** com a nova loja (preservando o prazo que ainda resta) e
+   **atualiza o cookie HttpOnly** (`Set-Cookie`); o token não vai no corpo;
+4. o frontend **recarrega a página** — o `auth/me` lê o cookie já com a nova
+   loja e todas as telas voltam a buscar os dados dela.
 
 Como o escopo vem do token assinado, o cliente não consegue pedir "a loja
 que eu quiser": ele só pode pedir uma loja que o servidor validou.

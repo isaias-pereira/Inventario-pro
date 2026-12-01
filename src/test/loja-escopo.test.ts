@@ -104,13 +104,15 @@ function chamadasCom(chamadas: Chamada[], trecho: string): Chamada[] {
 }
 
 function fakeResponse() {
-  const state = { status: 200, body: null as Record<string, unknown> | null };
+  const state = { status: 200, body: null as Record<string, unknown> | null, headers: {} as Record<string, string> };
   const res = {
     status(code: number) {
       state.status = code;
       return res;
     },
-    setHeader() {},
+    setHeader(name: string, value: string) {
+      state.headers[name.toLowerCase()] = value;
+    },
     json(payload: unknown) {
       state.body = payload as Record<string, unknown>;
     },
@@ -596,7 +598,7 @@ describe('escopo por loja — Usuários', () => {
     expect(insert.params).toContain(92);
   });
 
-  it('troca a loja re-assinando o token (admin)', async () => {
+  it('troca a loja re-assinando o token no cookie HttpOnly (admin)', async () => {
     installSql((text) => {
       if (text.includes('FROM public.lojas WHERE codigo')) return [{ ok: 1 }];
       return responderPadrao(text);
@@ -606,11 +608,16 @@ describe('escopo por loja — Usuários', () => {
     await manageUsers(request({ action: 'switch_loja', newUser: { loja: 88 } }), res);
 
     expect(state.status).toBe(200);
-    const token = String(state.body?.token);
+    // O `auth/me` lê o cookie depois do reload: ele precisa trazer a nova loja.
+    const cookie = String(state.headers['set-cookie']);
+    expect(cookie).toContain('estoque_pro_token=');
+    expect(cookie).toContain('HttpOnly');
+    const token = cookie.split('estoque_pro_token=')[1].split(';')[0];
     const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
     expect(Number(payload.loja)).toBe(88);
     expect(payload.sub).toBe('isa');
     expect(state.body?.user).toMatchObject({ loja: 88 });
+    expect(state.body?.token).toBeUndefined();
   });
 
   it('recusa trocar para uma loja inexistente', async () => {

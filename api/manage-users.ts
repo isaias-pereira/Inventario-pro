@@ -28,7 +28,7 @@ import { authenticate } from './_lib/auth.js';
 import { jwtSecret } from './_lib/auth.js';
 import { signJwt } from './_lib/jwt.js';
 import { isDono } from './_lib/owner.js';
-import { requirePost, readJsonBody, sendJson, type ApiHandler } from './_lib/http.js';
+import { requirePost, readJsonBody, sendJson, setAuthCookie, type ApiHandler } from './_lib/http.js';
 import {
   sendValidationError,
   sendNotFoundError,
@@ -115,9 +115,12 @@ const handler: ApiHandler = async (req, res) => {
         { sub: payload.sub, role: payload.role, loja, dono, iat: now, exp },
         jwtSecret(),
       );
+      // O token de sessão vive no cookie HttpOnly. Sem atualizar o cookie aqui,
+      // a próxima chamada `auth/me` (após o reload da troca) lia o token antigo
+      // e a loja voltava para a anterior — parecia que a troca "não aceitava".
+      setAuthCookie(res, token, { maxAge: Math.max(1, exp - now) });
       sendJson(res, {
         success: true,
-        token,
         expiresAt: exp,
         user: { username: payload.sub, role: payload.role, loja, dono },
       });
