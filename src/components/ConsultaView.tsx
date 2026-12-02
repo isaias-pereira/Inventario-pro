@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useData } from '@/contexts/DataContext';
 import { invokeFunction } from '@/lib/api';
-import { ScanBarcode, PackageX, AlertCircle, ShoppingBasket, AlertTriangle, Package, DollarSign, Hash, FileText, Loader2, BookOpen } from 'lucide-react';
+import { ScanBarcode, PackageX, AlertCircle, ShoppingBasket, AlertTriangle, Package, DollarSign, Hash, FileText, Loader2, BookOpen, Barcode } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -10,6 +10,17 @@ import FichaFlvDialog from '@/components/FichaFlvDialog';
 import SecaoBadge from '@/components/SecaoBadge';
 import { guiaParaDescricao } from '@/data/guias';
 import { buscarFicha, type FichaFlv } from '@/lib/flv';
+import { identificadoresDoProduto } from '@/lib/consulta';
+import { packagingBadge } from '@/lib/packaging';
+import { isTipoKg } from '@/lib/produto-tipo';
+
+/** Embalagem fechada (CX/FD/SC) que corresponde exatamente ao código lido. */
+interface EmbalagemInfo {
+  ean_fechado: string;
+  tipo_embalagem: string;
+  quantidade_fechada: number;
+  descricao?: string | null;
+}
 
 interface ConsultaResult {
   codigo: string;
@@ -19,26 +30,49 @@ interface ConsultaResult {
   preco: number | null;
   /** Seção (categoria) do produto no catálogo. */
   secao?: string | null;
+  /** EAN do produto no catálogo (quando diferente do código). */
+  ean?: string | null;
+  /** Tipo do produto no catálogo (UN, KG...). */
+  tipo?: string | null;
+  /** Embalagem fechada lida no scanner, quando o código é um EAN fechado. */
+  embalagem?: EmbalagemInfo | null;
 }
 
 const ConsultaView = () => {
-  const { findByCode, hasData } = useData();
+  const { findByCode, findByCodes, hasData } = useData();
   const [code, setCode] = useState('');
   const [result, setResult] = useState<ConsultaResult | null | undefined>(undefined);
   const [searching, setSearching] = useState(false);
   const [ficha, setFicha] = useState<FichaFlv | null>(null);
   const [fichaOpen, setFichaOpen] = useState(false);
+  /** Contadores de sequência: ignoram respostas de buscas anteriores (race). */
+  const searchSeq = useRef(0);
+  const fichaSeq = useRef(0);
 
-  /** Ficha técnica FLV do produto consultado (se houver no MVP). */
-  const carregarFicha = async (codigoConsulta: string) => {
-    const { data, error } = await buscarFicha(codigoConsulta);
-    if (!error) setFicha(data?.ficha ?? null);
+  /**
+   * Ficha técnica FLV: tenta cada identificador do produto (código mestre,
+   * código lido, EAN) até achar a ficha. Respostas de uma busca anterior são
+   * descartadas pelo contador de sequência.
+   */
+  const carregarFicha = async (identificadores: string[], seq: number) => {
+    for (const id of identificadores) {
+      const { data, error } = await buscarFicha(id);
+      if (seq !== fichaSeq.current) return;
+      if (!error && data?.ficha) {
+        setFicha(data.ficha);
+        return;
+      }
+    }
+    if (seq === fichaSeq.current) setFicha(null);
   };
 
   /** Busca primeiro na base de consulta; sem ela, cai no catálogo de produtos. */
   const searchByCode = async (value: string) => {
     const clean = value.trim();
     if (!clean) return;
+    const seq = ++searchSeq.current;
+    fichaSeq.current = seq;
+    setFicha(null);
 
     const local = findByCode(clean);
     if (local) {
@@ -49,7 +83,7 @@ const ConsultaView = () => {
         preco: local.preco,
         secao: local.secao ?? null,
       });
-      void carregarFicha(local.codigo);
+      void carregarFicha(identificadoresDoProduto({ lido: clean, codigo: local.codigo }), seq);
       return;
     }
 
@@ -57,26 +91,51 @@ const ConsultaView = () => {
     try {
       const { data, error } = await invokeFunction<{
         found?: boolean;
-        product?: { codigo?: string | number; descricao?: string; secao?: string | null } | null;
+        product?: {
+          codigo?: string | number;
+          ean?: string | number | null;
+          descricao?: string;
+          tipo?: string | null;
+          secao?: string | null;
+          codigos?: (string | number)[];
+          eans?: (string | number)[];
+          embalagem?: EmbalagemInfo | null;
+        } | null;
       }>('query-product', { body: { codigo: clean } });
+      if (seq !== searchSeq.current) return; // busca mais recente já começou
       if (error) throw new Error(error.message);
       if (data?.found && data.product) {
-        const codigoProduto = String(data.product.codigo ?? clean);
+        const product = data.product;
+        const codigoProduto = String(product.codigo ?? clean);
+        const ean = product.ean != null ? String(product.ean) : null;
+        // A base de consulta pode ter o item pela chave do EAN/alias (não pelo
+        // código mestre): tenta todos os identificadores para achar estoque/preço.
+        const ids = identificadoresDoProduto({
+          lido: clean,
+          codigo: codigoProduto,
+          ean,
+          codigos: product.codigos ?? [],
+          eans: product.eans ?? [],
+        });
+        const localMatch = findByCodes(ids);
         setResult({
           codigo: codigoProduto,
-          descricao: data.product.descricao ?? 'Produto sem descrição',
-          estoque: null,
-          preco: null,
-          secao: data.product.secao ?? null,
+          descricao: product.descricao ?? 'Produto sem descrição',
+          estoque: localMatch ? localMatch.estoque : null,
+          preco: localMatch ? localMatch.preco : null,
+          secao: product.secao ?? localMatch?.secao ?? null,
+          ean,
+          tipo: product.tipo ?? null,
+          embalagem: product.embalagem ?? null,
         });
-        void carregarFicha(codigoProduto);
+        void carregarFicha(ids, seq);
       } else {
         setResult(null);
       }
     } catch {
-      setResult(null);
+      if (seq === searchSeq.current) setResult(null);
     } finally {
-      setSearching(false);
+      if (seq === searchSeq.current) setSearching(false);
     }
   };
 
@@ -174,6 +233,11 @@ const ConsultaView = () => {
                   <ShoppingBasket className="h-5 w-5 text-primary-foreground" />
                 </div>
                 <span className="text-lg font-bold text-primary-foreground">Detalhes do Produto</span>
+                {result.embalagem && (
+                  <span className="ml-auto rounded-full bg-primary-foreground/20 px-2.5 py-1 text-[10px] font-bold uppercase tracking-wide text-primary-foreground">
+                    {packagingBadge(result.embalagem.tipo_embalagem, result.embalagem.quantidade_fechada)}
+                  </span>
+                )}
               </div>
 
               {/* Negative stock alert */}
@@ -195,9 +259,44 @@ const ConsultaView = () => {
                   </div>
                   <div className="flex-1">
                     <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">Código</p>
-                    <p className="text-lg sm:text-xl font-bold text-foreground">{result.codigo}</p>
+                    <p className="text-lg sm:text-xl font-bold text-foreground">
+                      {result.codigo}
+                      {result.tipo && (
+                        <span
+                          className={`ml-2 inline-block rounded-full px-2 py-0.5 align-middle text-[10px] font-bold uppercase tracking-wider ${
+                            isTipoKg(result.tipo)
+                              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                              : 'bg-primary/10 text-primary'
+                          }`}
+                        >
+                          {String(result.tipo).toUpperCase()}
+                        </span>
+                      )}
+                    </p>
                   </div>
                 </div>
+
+                {/* EAN (do produto, ou o EAN fechado lido no scanner) */}
+                {(result.embalagem || (result.ean && result.ean !== result.codigo)) && (
+                  <div className="flex items-center gap-4 rounded-xl bg-accent/50 p-4">
+                    <div className="rounded-lg bg-primary/10 p-2.5">
+                      <Barcode className="h-5 w-5 text-primary" />
+                    </div>
+                    <div className="flex-1">
+                      <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+                        {result.embalagem ? 'EAN lido (embalagem fechada)' : 'EAN'}
+                      </p>
+                      <p className="text-base sm:text-lg font-bold text-foreground break-all">
+                        {result.embalagem ? result.embalagem.ean_fechado : result.ean}
+                        {result.embalagem && result.embalagem.descricao && (
+                          <span className="ml-2 text-sm font-medium text-muted-foreground">
+                            {result.embalagem.descricao}
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                )}
 
                 {/* Descrição */}
                 <div className="flex items-center gap-4 rounded-xl bg-accent/50 p-4">

@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useCallback, useEffect, use
 import { invokeFunction, parseJwtPayload } from '@/lib/api';
 import { toQuantity } from '@/lib/packaging';
 import { loteAbertoDaResposta } from '@/lib/inventory';
+import { findConsultaProduct } from '@/lib/consulta';
 
 export interface Product {
   codigo: string;
@@ -37,8 +38,18 @@ interface LoteInfo {
 interface DataContextType {
   products: Product[];
   setProducts: (products: Product[]) => void;
-  saveProducts: (products: Product[]) => Promise<void>;
+  /**
+   * Grava a base de consulta no servidor (`replace` da loja). Só atualiza o
+   * estado local **depois** da confirmação do servidor e devolve
+   * `{ ok: false, error }` quando a gravação falha (sem dado otimista).
+   */
+  saveProducts: (products: Product[]) => Promise<{ ok: boolean; error?: string }>;
   findByCode: (code: string) => Product | undefined;
+  /**
+   * Busca na base por qualquer identificador (código lido, código mestre,
+   * EAN, aliases) — a chave da base pode ser qualquer um deles.
+   */
+  findByCodes: (codes: readonly string[]) => Product | undefined;
   hasData: boolean;
   inventoryItems: InventoryItem[];
   setInventoryItems: (items: InventoryItem[]) => void;
@@ -148,12 +159,22 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setProductsLoading(false);
   }, []);
 
-  const saveProducts = useCallback(async (items: Product[]) => {
-    setProducts(items);
+  const saveProducts = useCallback(async (items: Product[]): Promise<{ ok: boolean; error?: string }> => {
     try {
-      await invokeFunction('manage-consulta', { body: { action: 'replace', products: items } });
+      const { data, error } = await invokeFunction<{ error?: string }>('manage-consulta', {
+        body: { action: 'replace', products: items },
+      });
+      if (error || data?.error) {
+        const msg = error?.message ?? (data?.error ? String(data.error) : 'Erro ao salvar no banco.');
+        console.error('Error saving consulta products:', msg);
+        return { ok: false, error: msg };
+      }
+      // Confirma na tela só depois que o servidor gravou.
+      setProducts(items);
+      return { ok: true };
     } catch (e) {
       console.error('Error saving consulta products:', e);
+      return { ok: false, error: 'Não foi possível conectar ao servidor para salvar a base.' };
     }
   }, []);
 
@@ -296,9 +317,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setInventoryItemsState(items);
   }, []);
 
-  const findByCode = useCallback(
-    (code: string) => products.find((p) => p.codigo === code),
+  const findByCodes = useCallback(
+    (codes: readonly string[]) => findConsultaProduct(products, codes),
     [products]
+  );
+
+  const findByCode = useCallback(
+    (code: string) => findByCodes([code]),
+    [findByCodes]
   );
 
   const addOrUpdateInventoryItem = useCallback(
@@ -349,6 +375,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setProducts,
         saveProducts,
         findByCode,
+        findByCodes,
         hasData: products.length > 0,
         inventoryItems,
         setInventoryItems,

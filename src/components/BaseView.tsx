@@ -174,8 +174,19 @@ const BaseView = ({ onBack }: BaseViewProps) => {
     const count = itens.length;
 
     if (target === 'consulta') {
-      await saveProducts(itens as Product[]);
-      setConsultaUp(prev => ({ ...prev, fileName, status: 'success', msg: `${count} produto(s) carregado(s)!` }));
+      // Só confirma "carregado" depois que o servidor gravou o `replace` —
+      // em falha a base local continua valendo com o conteúdo anterior.
+      const resultado = await saveProducts(itens as Product[]);
+      if (resultado.ok) {
+        setConsultaUp(prev => ({ ...prev, fileName, status: 'success', msg: `${count} produto(s) carregado(s)!` }));
+      } else {
+        setConsultaUp(prev => ({
+          ...prev,
+          fileName,
+          status: 'error',
+          msg: `A planilha foi lida, mas não foi salva no banco (${resultado.error ?? 'erro desconhecido'}). A base anterior continua valendo.`,
+        }));
+      }
     } else if (target === 'meta') {
       const parsed = itens as MetaItem[];
       setMetaItems(parsed);
