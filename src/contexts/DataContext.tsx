@@ -328,15 +328,60 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const addOrUpdateInventoryItem = useCallback(
-    async (item: Omit<InventoryItem, 'quantidade'>, quantidade: number) => {
-      const { error } = await invokeFunction('manage-inventory', {
+    async (item: Omit<InventoryItem, 'quantidade'>, quantidade: number, username?: string) => {
+      const { data, error } = await invokeFunction<{
+        success?: boolean;
+        error?: string;
+        lote_numero?: number | null;
+        item?: {
+          id?: string | number;
+          ean?: string;
+          codigo?: string | number;
+          descricao?: string;
+          quantidade?: number | string;
+          categoria_codigo?: string | null;
+          secao?: string | null;
+        };
+      }>('manage-inventory', {
         body: {
           action: 'add',
           item: { ean: item.ean, codigo: item.codigo, descricao: item.descricao },
           quantidade,
         },
       });
-      if (!error) await fetchInventory();
+      // Sem o `list` extra depois do add: o servidor devolve o item já gravado
+      // (com a quantidade total) e a tela atualiza na hora. Antes cada "Contar"
+      // fazia 2 chamadas de função sequenciais — e cada query do Neon é 1 HTTP.
+      if (!error && data?.success && data.item && data.item.codigo != null) {
+        const novo = data.item;
+        const codigo = String(novo.codigo);
+        const quantidadeTotal = toQuantity(novo.quantidade);
+        setInventoryItemsState((prev) => {
+          const idx = prev.findIndex((i) => i.codigo === codigo);
+          if (idx >= 0) {
+            const copia = [...prev];
+            copia[idx] = { ...copia[idx], quantidade: quantidadeTotal };
+            return copia;
+          }
+          return [
+            ...prev,
+            {
+              id: novo.id != null ? String(novo.id) : undefined,
+              ean: String(novo.ean ?? item.ean),
+              codigo,
+              descricao: String(novo.descricao ?? item.descricao),
+              quantidade: quantidadeTotal,
+              created_by: username,
+              categoria_codigo: novo.categoria_codigo ?? null,
+              secao: novo.secao ?? null,
+            },
+          ];
+        });
+        if (typeof data.lote_numero === 'number') setCurrentLote(data.lote_numero);
+        return;
+      }
+      // Fallback (erro ou resposta sem item): sincroniza a lista inteira.
+      await fetchInventory();
     },
     [fetchInventory]
   );

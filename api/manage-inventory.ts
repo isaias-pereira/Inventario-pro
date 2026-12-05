@@ -12,7 +12,7 @@
  * e os itens contados por um login apareciam no inventário de outro.
  */
 
-import { createSql, type Sql } from './_lib/db.js';
+import { createSql, type Sql, type Statement, type BatchResult } from './_lib/db.js';
 import { authenticate } from './_lib/auth.js';
 import { requirePost, readJsonBody, sendJson, type ApiHandler } from './_lib/http.js';
 import { SECAO_COLUNAS, secaoJoinTexto } from './_lib/categoria.js';
@@ -22,43 +22,62 @@ let schemaEnsured = false;
 
 async function ensureSchema(sql: Sql) {
   if (schemaEnsured) return;
-  await sql`CREATE TABLE IF NOT EXISTS inventory_lotes (
-    id SERIAL PRIMARY KEY,
-    numero INTEGER NOT NULL,
-    status TEXT NOT NULL DEFAULT 'aberto',
-    created_by TEXT,
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    finalized_at TIMESTAMPTZ,
-    nome TEXT,
-    loja INTEGER NOT NULL DEFAULT 103
-  )`;
-  await sql`ALTER TABLE shared_inventory ADD COLUMN IF NOT EXISTS lote_numero INTEGER`;
-  await sql`ALTER TABLE shared_inventory ADD COLUMN IF NOT EXISTS loja INTEGER NOT NULL DEFAULT 103`;
-  await sql`ALTER TABLE inventory_lotes ADD COLUMN IF NOT EXISTS nome TEXT`;
-  await sql`ALTER TABLE inventory_lotes ADD COLUMN IF NOT EXISTS loja INTEGER NOT NULL DEFAULT 103`;
-  await sql`CREATE TABLE IF NOT EXISTS inventory_lote_audit (
-    id SERIAL PRIMARY KEY,
-    lote_numero INTEGER NOT NULL,
-    action TEXT NOT NULL,
-    username TEXT,
-    role TEXT,
-    details JSONB,
-    created_at TIMESTAMPTZ DEFAULT NOW(),
-    loja INTEGER NOT NULL DEFAULT 103
-  )`;
-  await sql`ALTER TABLE inventory_lote_audit ADD COLUMN IF NOT EXISTS loja INTEGER NOT NULL DEFAULT 103`;
-  await sql`CREATE INDEX IF NOT EXISTS inventory_lote_audit_lote_idx ON inventory_lote_audit(lote_numero)`;
-  await sql`CREATE INDEX IF NOT EXISTS inventory_lote_audit_created_idx ON inventory_lote_audit(created_at DESC)`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_shared_inventory_lote_updated ON shared_inventory(lote_numero, updated_at)`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_shared_inventory_codigo_lote ON shared_inventory(codigo, lote_numero)`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_inventory_lotes_status ON inventory_lotes(status, numero DESC)`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_inventory_lote_audit_loja_lote ON inventory_lote_audit(loja, lote_numero)`;
-  await sql`CREATE INDEX IF NOT EXISTS idx_shared_inventory_loja_lote ON shared_inventory(loja, lote_numero)`;
+  // DDL idempotente em UM lote transacional (1 HTTP): o driver serverless do
+  // Neon faz 1 round trip por query — ~20 statements soltos deixavam o cold
+  // start da Function com segundos de atraso antes da primeira ação.
+  const ddl: Statement[] = [
+    {
+      query: `CREATE TABLE IF NOT EXISTS inventory_lotes (
+        id SERIAL PRIMARY KEY,
+        numero INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'aberto',
+        created_by TEXT,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        finalized_at TIMESTAMPTZ,
+        nome TEXT,
+        loja INTEGER NOT NULL DEFAULT 103
+      )`,
+    },
+    { query: 'ALTER TABLE shared_inventory ADD COLUMN IF NOT EXISTS lote_numero INTEGER' },
+    { query: 'ALTER TABLE shared_inventory ADD COLUMN IF NOT EXISTS loja INTEGER NOT NULL DEFAULT 103' },
+    { query: 'ALTER TABLE inventory_lotes ADD COLUMN IF NOT EXISTS nome TEXT' },
+    { query: 'ALTER TABLE inventory_lotes ADD COLUMN IF NOT EXISTS loja INTEGER NOT NULL DEFAULT 103' },
+    {
+      query: `CREATE TABLE IF NOT EXISTS inventory_lote_audit (
+        id SERIAL PRIMARY KEY,
+        lote_numero INTEGER NOT NULL,
+        action TEXT NOT NULL,
+        username TEXT,
+        role TEXT,
+        details JSONB,
+        created_at TIMESTAMPTZ DEFAULT NOW(),
+        loja INTEGER NOT NULL DEFAULT 103
+      )`,
+    },
+    { query: 'ALTER TABLE inventory_lote_audit ADD COLUMN IF NOT EXISTS loja INTEGER NOT NULL DEFAULT 103' },
+    { query: 'CREATE INDEX IF NOT EXISTS inventory_lote_audit_lote_idx ON inventory_lote_audit(lote_numero)' },
+    { query: 'CREATE INDEX IF NOT EXISTS inventory_lote_audit_created_idx ON inventory_lote_audit(created_at DESC)' },
+    { query: 'CREATE INDEX IF NOT EXISTS idx_shared_inventory_lote_updated ON shared_inventory(lote_numero, updated_at)' },
+    { query: 'CREATE INDEX IF NOT EXISTS idx_shared_inventory_codigo_lote ON shared_inventory(codigo, lote_numero)' },
+    { query: 'CREATE INDEX IF NOT EXISTS idx_inventory_lotes_status ON inventory_lotes(status, numero DESC)' },
+    { query: 'CREATE INDEX IF NOT EXISTS idx_inventory_lote_audit_loja_lote ON inventory_lote_audit(loja, lote_numero)' },
+    { query: 'CREATE INDEX IF NOT EXISTS idx_shared_inventory_loja_lote ON shared_inventory(loja, lote_numero)' },
+  ];
+  try {
+    await sql(ddl, [], true);
+  } catch {
+    // Fallback para o comportamento anterior (um a um) se o lote falhar.
+    for (const stmt of ddl) {
+      await sql(stmt.query, stmt.params ?? []);
+    }
+  }
 
   // O código deixa de ser único no mundo todo: uma linha por loja/lote/produto.
   try {
-    await sql`ALTER TABLE shared_inventory DROP CONSTRAINT IF EXISTS shared_inventory_codigo_key`;
-    await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_shared_inventory_loja_codigo_lote ON shared_inventory(loja, codigo, lote_numero)`;
+    await sql([
+      { query: 'ALTER TABLE shared_inventory DROP CONSTRAINT IF EXISTS shared_inventory_codigo_key' },
+      { query: 'CREATE UNIQUE INDEX IF NOT EXISTS idx_shared_inventory_loja_codigo_lote ON shared_inventory(loja, codigo, lote_numero)' },
+    ], [], true);
   } catch {
     /* a migration oficial é a que garante o índice; aqui é só uma rede de segurança */
   }
@@ -66,16 +85,20 @@ async function ensureSchema(sql: Sql) {
   // O número do lote passa a ser único por loja (a constraint global
   // `inventory_lotes_numero_key` é removida — a migration faz o mesmo).
   try {
-    await sql`ALTER TABLE inventory_lotes DROP CONSTRAINT IF EXISTS inventory_lotes_numero_key`;
-    await sql`CREATE UNIQUE INDEX IF NOT EXISTS inventory_lotes_loja_numero_key ON inventory_lotes(loja, numero)`;
+    await sql([
+      { query: 'ALTER TABLE inventory_lotes DROP CONSTRAINT IF EXISTS inventory_lotes_numero_key' },
+      { query: 'CREATE UNIQUE INDEX IF NOT EXISTS inventory_lotes_loja_numero_key ON inventory_lotes(loja, numero)' },
+    ], [], true);
   } catch {
     /* a migration oficial é a que garante o índice; aqui é só uma rede de segurança */
   }
 
   // Um lote aberto por (loja, usuário): cada login tem a sua própria contagem.
   try {
-    await sql`CREATE UNIQUE INDEX IF NOT EXISTS idx_inventory_lotes_aberto_usuario ON inventory_lotes(loja, created_by) WHERE status = 'aberto' AND created_by IS NOT NULL`;
-    await sql`CREATE INDEX IF NOT EXISTS idx_inventory_lotes_loja_dono ON inventory_lotes(loja, created_by, status, numero DESC)`;
+    await sql([
+      { query: "CREATE UNIQUE INDEX IF NOT EXISTS idx_inventory_lotes_aberto_usuario ON inventory_lotes(loja, created_by) WHERE status = 'aberto' AND created_by IS NOT NULL" },
+      { query: 'CREATE INDEX IF NOT EXISTS idx_inventory_lotes_loja_dono ON inventory_lotes(loja, created_by, status, numero DESC)' },
+    ], [], true);
   } catch {
     /* a migration oficial é a que garante o índice; aqui é só uma rede de segurança */
   }
@@ -137,21 +160,12 @@ async function discardEmptyOpenLote(
   return apagados.length > 0;
 }
 
-async function getOrCreateOpenLote(sql: Sql, username: string, loja: number): Promise<number> {
-  const existing = await getOpenLote(sql, loja, username);
-  if (existing != null) return existing;
-  // Race-safe: o número do lote é único por loja. Se outro login abrir um
-  // lote ao mesmo tempo, o INSERT é ignorado e a próxima tentativa recalcula
-  // o próximo número.
-  for (let tentativa = 0; tentativa < 5; tentativa++) {
-    const maxRow = await sql`SELECT COALESCE(MAX(numero), 0) AS max FROM inventory_lotes WHERE loja = ${loja}`;
-    const next = Number(maxRow[0].max) + 1;
-    await sql`INSERT INTO inventory_lotes (numero, status, created_by, loja) VALUES (${next}, 'aberto', ${username}, ${loja}) ON CONFLICT (loja, numero) DO NOTHING`;
-    const after = await getOpenLote(sql, loja, username);
-    if (after != null) return after;
-  }
-  throw new Error('Não foi possível abrir o lote de inventário');
-}
+/**
+ * SQL do lote aberto do login (usado como subquery escalar nos lotes
+ * transacionais de `list`/`add` — 1 HTTP em vez de várias queries soltas).
+ */
+const LOTE_ABERTO_SQL =
+  "SELECT numero FROM inventory_lotes WHERE loja = $1 AND status = 'aberto' AND created_by = $2 ORDER BY numero DESC LIMIT 1";
 
 const handler: ApiHandler = async (req, res) => {
   if (!requirePost(req, res)) return;
@@ -182,20 +196,33 @@ const handler: ApiHandler = async (req, res) => {
 
     // LIST current open lote items (does NOT create a lote — only created on first add)
     // O lote é do próprio login: os itens contados por outro usuário não aparecem.
+    // Lote + itens em UM lote transacional (1 HTTP no driver serverless do Neon —
+    // antes eram 3 queries soltas por listagem, a cada 15 s de polling).
     if (action === 'list') {
-      const lote = await getOpenLote(sql, lojaValidada, username);
+      const result = (await sql(
+        [
+          {
+            query: `SELECT numero, nome FROM inventory_lotes WHERE loja = $1 AND status = 'aberto' AND created_by = $2 ORDER BY numero DESC LIMIT 1`,
+            params: [lojaValidada, username],
+          },
+          {
+            query: `SELECT i.*, ${SECAO_COLUNAS}
+               FROM shared_inventory i ${secaoJoinTexto('i')}
+              WHERE i.loja = $1 AND i.lote_numero = (${LOTE_ABERTO_SQL})
+              ORDER BY i.updated_at ASC`,
+            params: [lojaValidada, username],
+          },
+        ],
+        [],
+        false,
+      )) as BatchResult;
+      const loteRow = result.results[0]?.rows[0] ?? null;
+      const data = result.results[1]?.rows ?? [];
+      const lote = loteRow ? Number(loteRow.numero) : null;
       if (lote == null) {
         sendJson(res, { items: [], lote_numero: null });
         return;
       }
-      const data = await sql(
-        `SELECT i.*, ${SECAO_COLUNAS}
-           FROM shared_inventory i ${secaoJoinTexto('i')}
-          WHERE i.loja = $1 AND i.lote_numero = $2
-          ORDER BY i.updated_at ASC`,
-        [lojaValidada, lote],
-      );
-      const info = await sql`SELECT nome FROM inventory_lotes WHERE loja = ${lojaValidada} AND numero = ${lote} LIMIT 1`;
       if (data.length === 0) {
         // Lote aberto e vazio (por exemplo, depois de limpar o inventário):
         // não dá para finalizar nem suspender, então o nome ficaria preso no
@@ -204,11 +231,11 @@ const handler: ApiHandler = async (req, res) => {
         sendJson(res, {
           items: [],
           lote_numero: apagado ? null : lote,
-          lote_nome: apagado ? null : info[0]?.nome ?? null,
+          lote_nome: apagado ? null : (loteRow.nome ?? null),
         });
         return;
       }
-      sendJson(res, { items: data, lote_numero: lote, lote_nome: info[0]?.nome ?? null });
+      sendJson(res, { items: data, lote_numero: lote, lote_nome: loteRow.nome ?? null });
       return;
     }
 
@@ -339,23 +366,57 @@ const handler: ApiHandler = async (req, res) => {
       return;
     }
 
-    // ADD - always into current open lote
+    // ADD - always into current open lote.
+    // Abertura do lote + upsert do item em UM lote transacional (1 HTTP): antes
+    // eram 3–5 queries soltas aqui e o cliente ainda chamava `list` depois —
+    // cada "Contar" faisait 2 Functions e ~6 round trips ao Neon (4–8 s).
     if (action === 'add') {
       if (!item || quantidade === undefined || quantidade === null) {
         sendJson(res, { error: 'Dados do item são obrigatórios' }, 400);
         return;
       }
-      const lote = await getOrCreateOpenLote(sql, username, lojaValidada);
-      const existing = await sql`SELECT id, quantidade FROM shared_inventory WHERE loja = ${lojaValidada} AND codigo = ${item.codigo} AND lote_numero = ${lote} LIMIT 1`;
-
-      if (existing.length > 0) {
-        const newQty = Number(existing[0].quantidade) + quantidade;
-        await sql`UPDATE shared_inventory SET quantidade = ${newQty}, updated_at = NOW() WHERE id = ${existing[0].id}`;
-      } else {
-        await sql`INSERT INTO shared_inventory (ean, codigo, descricao, quantidade, created_by, updated_at, lote_numero, loja) VALUES (${item.ean}, ${item.codigo}, ${item.descricao}, ${quantidade}, ${username}, NOW(), ${lote}, ${lojaValidada})`;
+      const qtd = Number(quantidade);
+      if (!Number.isFinite(qtd)) {
+        sendJson(res, { error: 'Quantidade inválida' }, 400);
+        return;
       }
-
-      sendJson(res, { success: true, lote_numero: lote });
+      const statements: Statement[] = [
+        {
+          // Tenta abrir o lote do login; se já existe um aberto (ou outra
+          // requisição abriu agora), o ON CONFLICT DO NOTHING ignora.
+          query: `INSERT INTO inventory_lotes (numero, status, created_by, loja)
+            SELECT COALESCE((SELECT MAX(numero) FROM inventory_lotes WHERE loja = $2), 0) + 1, 'aberto', $1, $2
+            ON CONFLICT DO NOTHING`,
+          params: [username, lojaValidada],
+        },
+        {
+          // Upsert do item no lote aberto do login (soma quando já existe).
+          query: `INSERT INTO shared_inventory (ean, codigo, descricao, quantidade, created_by, updated_at, lote_numero, loja)
+            SELECT $3, $4, $5, $6, $1, NOW(), l.numero, $2
+              FROM (SELECT numero FROM inventory_lotes
+                     WHERE loja = $2 AND status = 'aberto' AND created_by = $1
+                     ORDER BY numero DESC LIMIT 1) l
+            ON CONFLICT (loja, codigo, lote_numero) DO UPDATE
+              SET quantidade = shared_inventory.quantidade + EXCLUDED.quantidade, updated_at = NOW()
+            RETURNING id, ean, codigo, descricao, quantidade::float8 AS quantidade, lote_numero,
+              (SELECT p.categoria_codigo::text FROM public.produto p WHERE p.codigo::text = shared_inventory.codigo) AS categoria_codigo,
+              (SELECT c.secao FROM public.produto p LEFT JOIN public.categoria c ON c.codigo = p.categoria_codigo WHERE p.codigo::text = shared_inventory.codigo) AS secao`,
+          params: [username, lojaValidada, String(item.ean ?? ''), String(item.codigo), String(item.descricao ?? ''), qtd],
+        },
+      ];
+      // Corrida entre requisições abrindo lote ao mesmo tempo: o INSERT do lote
+      // perde o ON CONFLICT e o upsert não acha lote — tenta de novo (o MAX já
+      // enxerga o lote commitado pela outra requisição).
+      let row: Record<string, unknown> | null = null;
+      for (let tentativa = 0; tentativa < 5 && !row; tentativa++) {
+        const result = (await sql(statements, [], true)) as BatchResult;
+        row = result.results[1]?.rows[0] ?? null;
+      }
+      if (!row) {
+        sendJson(res, { error: 'Não foi possível registrar a contagem' }, 500);
+        return;
+      }
+      sendJson(res, { success: true, lote_numero: Number(row.lote_numero), item: row });
       return;
     }
 

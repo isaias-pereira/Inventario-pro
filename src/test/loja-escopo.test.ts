@@ -51,9 +51,14 @@ function responderPadrao(text: string): unknown[] {
   if (text.includes('to_regclass')) return [{ table_name: 'tabela' }];
   if (text.includes('COUNT(*)::int AS c')) return [{ c: 0 }];
   if (text.includes('information_schema.columns')) return [{ column_name: 'loja' }];
+  // Upsert do `add` do inventário (1 batch): devolve o item gravado.
+  if (text.includes('INSERT INTO shared_inventory') && text.includes('RETURNING')) {
+    return [{ id: 'uuid-1', ean: '7891000315507', codigo: '123', descricao: 'LEITE', quantidade: 3, lote_numero: 29, categoria_codigo: null, secao: null }];
+  }
   if (text.includes('MAX(numero)')) return [{ max: 0 }];
-  // O lote aberto é do próprio usuário (Inventário por login).
-  if (text.includes('FROM inventory_lotes') && text.includes("status = 'aberto'")) {
+  // O lote aberto é do próprio usuário (Inventário por login). A guarda de
+  // `shared_inventory` evita casar a subquery do lote dentro da query de itens.
+  if (text.includes('FROM inventory_lotes') && text.includes("status = 'aberto'") && !text.includes('shared_inventory')) {
     return [{ numero: 29 }];
   }
   // Validação dos encarregados no cadastro/edição de usuário.
@@ -80,10 +85,12 @@ function installSql(responder: (text: string) => unknown[] = responderPadrao) {
       && query[0] !== null
       && 'query' in (query[0] as object)
     ) {
-      for (const item of query as Array<{ query: string; params?: unknown[] }>) {
+      const itens = query as Array<{ query: string; params?: unknown[] }>;
+      for (const item of itens) {
         chamadas.push({ text: item.query, params: item.params ?? [] });
       }
-      return [];
+      // Retorna BatchResult de verdade (cada statement responde pelo responder).
+      return { results: itens.map((item) => ({ rows: responder(item.query), rowCount: null })) };
     }
     const text = sqlText(query);
     // Tagged template: os valores interpolados chegam como argumentos.
@@ -222,13 +229,14 @@ describe('escopo por loja — Consulta', () => {
 });
 
 describe('escopo por loja — Inventário', () => {
-  it('cria o lote na loja do token quando o usuário ainda não tem um', async () => {
-    const { chamadas } = installSql((text) => {
-      // O usuário ainda não tem lote aberto: o endpoint cria o dele.
-      if (text.includes('FROM inventory_lotes') && text.includes("status = 'aberto'")) return [];
+  it('add: abre o lote e grava o item em UM único lote transacional, na loja do token', async () => {
+    const { sql, chamadas } = installSql((text) => {
+      if (text.includes('INSERT INTO shared_inventory')) {
+        return [{ id: 'uuid-9', ean: '7891000315507', codigo: '123', descricao: 'LEITE', quantidade: 3, lote_numero: 37, categoria_codigo: null, secao: null }];
+      }
       return responderPadrao(text);
     });
-    const { res } = fakeResponse();
+    const { res, state } = fakeResponse();
 
     await manageInventory(request({
       action: 'add',
@@ -236,16 +244,29 @@ describe('escopo por loja — Inventário', () => {
       quantidade: 3,
     }), res);
 
-    const lote = chamadasCom(chamadas, 'INSERT INTO inventory_lotes')[0];
-    expect(lote.text).toContain('loja');
-    expect(lote.params).toContain(103);
+    expect(state.status).toBe(200);
+    expect(state.body).toMatchObject({ success: true, lote_numero: 37 });
+    expect(state.body?.item).toMatchObject({ codigo: '123', quantidade: 3 });
+
+    // O `add` inteiro sai em 1 chamada batch (1 HTTP no driver serverless do Neon).
+    const batches = sql.mock.calls.filter(
+      (c) => Array.isArray(c[0]) && c[0].length > 0 && typeof c[0][0] === 'object' && c[0][0] !== null && 'query' in (c[0][0] as object),
+    );
+    const addBatch = batches.filter((c) =>
+      (c[0] as Array<{ query: string }>).some((s) => s.query.includes('INSERT INTO shared_inventory')));
+    expect(addBatch).toHaveLength(1);
+    const stmts = addBatch[0][0] as Array<{ query: string; params?: unknown[] }>;
+    const lote = stmts.find((s) => s.query.includes('INSERT INTO inventory_lotes'));
+    expect(lote?.query).toContain('ON CONFLICT DO NOTHING');
+    expect(lote?.params).toContain(103);
     // O lote nasce em nome do usuário do token.
-    expect(lote.params).toContain('isa');
+    expect(lote?.params).toContain('isa');
+    expect(chamadasCom(chamadas, 'INSERT INTO inventory_lotes').length).toBeGreaterThan(0);
   });
 
-  it('grava o item no lote aberto do próprio usuário', async () => {
+  it('grava o item no lote aberto do próprio usuário (upsert soma na quantidade)', async () => {
     const { chamadas } = installSql();
-    const { res } = fakeResponse();
+    const { res, state } = fakeResponse();
 
     await manageInventory(request({
       action: 'add',
@@ -253,10 +274,15 @@ describe('escopo por loja — Inventário', () => {
       quantidade: 3,
     }), res);
 
+    expect(state.status).toBe(200);
+    expect(state.body?.success).toBe(true);
     const item = chamadasCom(chamadas, 'INSERT INTO shared_inventory')[0];
     expect(item.text).toContain('loja');
+    // O lote vem da subquery do lote aberto do próprio login.
+    expect(item.text).toContain("status = 'aberto'");
+    expect(item.text).toContain('ON CONFLICT (loja, codigo, lote_numero) DO UPDATE');
+    expect(item.text).toContain('quantidade = shared_inventory.quantidade + EXCLUDED.quantidade');
     expect(item.params).toContain(103);
-    expect(item.params).toContain(29);
     expect(item.params).toContain('isa');
   });
 
@@ -273,6 +299,28 @@ describe('escopo por loja — Inventário', () => {
     expect(aberto?.text).toContain('created_by =');
     expect(aberto?.params).toContain(103);
     expect(aberto?.params).toContain('isa');
+  });
+
+  it('list sai em UM único lote transacional (lote + itens em 1 HTTP)', async () => {
+    const { sql } = installSql();
+    const { res, state } = fakeResponse();
+
+    await manageInventory(request({ action: 'list' }), res);
+
+    expect(state.status).toBe(200);
+    const batches = sql.mock.calls.filter(
+      (c) => Array.isArray(c[0]) && c[0].length > 0 && typeof c[0][0] === 'object' && c[0][0] !== null && 'query' in (c[0][0] as object),
+    );
+    const listBatch = batches.filter((c) =>
+      (c[0] as Array<{ query: string; params?: unknown[] }>).some((s) => s.query.includes('FROM shared_inventory')));
+    expect(listBatch).toHaveLength(1);
+    const stmts = listBatch[0][0] as Array<{ query: string; params?: unknown[] }>;
+    expect(stmts).toHaveLength(2);
+    expect(stmts[0].query).toContain('FROM inventory_lotes');
+    expect(stmts[0].params).toContain(103);
+    expect(stmts[0].params).toContain('isa');
+    expect(stmts[1].params).toContain(103);
+    expect(stmts[1].params).toContain('isa');
   });
 
   it('limpa apenas os itens do lote do próprio usuário', async () => {

@@ -188,11 +188,17 @@ export function createSql(loja?: number): Sql {
   const driverRows = (result: unknown): Record<string, unknown>[] =>
     (Array.isArray(result) ? result : []) as Record<string, unknown>[];
 
-  /** Injeta o SET LOCAL no início de uma transação (batch). */
+  /**
+   * Injeta o SET LOCAL no início de uma transação (batch).
+   *
+   * O valor vai interpolado como inteiro (nunca como `$1`): o grammar do
+   * Postgres não aceita parâmetro em `SET` — `SET LOCAL x = $1` quebra com
+   * syntax error 42601 no driver HTTP do Neon.
+   */
   function withLojaSetting(queries: Statement[]): Statement[] {
-    if (!loja) return queries;
+    if (!Number.isInteger(loja)) return queries;
     return [
-      { query: 'SET LOCAL app.current_loja = $1', params: [loja] },
+      { query: `SET LOCAL app.current_loja = ${loja}` },
       ...queries,
     ];
   }

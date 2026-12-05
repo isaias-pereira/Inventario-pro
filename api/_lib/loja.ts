@@ -20,7 +20,7 @@
  * compartilhado: ele não tem coluna de loja e é consultado por código/EAN.
  */
 
-import type { Sql } from './db.js';
+import type { Sql, Statement } from './db.js';
 import type { JwtPayload } from './jwt.js';
 
 /** Loja usada quando ainda não há escopo definido (dados herdados). */
@@ -62,21 +62,26 @@ let schemaPronta = false;
 export async function ensureLojaSchema(sql: Sql): Promise<void> {
   if (schemaPronta) return;
   try {
-    await sql`
-      CREATE TABLE IF NOT EXISTS public.lojas (
-        codigo INTEGER PRIMARY KEY,
-        nome VARCHAR(100) NOT NULL,
-        ativo BOOLEAN NOT NULL DEFAULT TRUE,
-        created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
-      )`;
-    for (const loja of LOJAS_INICIAIS) {
-      await sql`
-        INSERT INTO public.lojas (codigo, nome)
-        VALUES (${loja.codigo}, ${loja.nome})
-        ON CONFLICT (codigo) DO NOTHING`;
-    }
-    await sql`ALTER TABLE public.app_users ADD COLUMN IF NOT EXISTS loja INTEGER NOT NULL DEFAULT ${DEFAULT_LOJA}`;
-    await sql`CREATE INDEX IF NOT EXISTS idx_app_users_loja ON public.app_users (loja)`;
+    // Tudo em UM lote transacional: o driver serverless do Neon faz 1 HTTP por
+    // query — 16 statements soltos custavam 16 round trips no cold start de cada
+    // Function (cliques que demoravam segundos depois de um período parado).
+    const stmts: Statement[] = [
+      {
+        query: `CREATE TABLE IF NOT EXISTS public.lojas (
+          codigo INTEGER PRIMARY KEY,
+          nome VARCHAR(100) NOT NULL,
+          ativo BOOLEAN NOT NULL DEFAULT TRUE,
+          created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
+        )`,
+      },
+      ...LOJAS_INICIAIS.map((loja) => ({
+        query: 'INSERT INTO public.lojas (codigo, nome) VALUES ($1, $2) ON CONFLICT (codigo) DO NOTHING',
+        params: [loja.codigo, loja.nome],
+      })),
+      { query: `ALTER TABLE public.app_users ADD COLUMN IF NOT EXISTS loja INTEGER NOT NULL DEFAULT ${DEFAULT_LOJA}` },
+      { query: 'CREATE INDEX IF NOT EXISTS idx_app_users_loja ON public.app_users (loja)' },
+    ];
+    await sql(stmts, [], true);
     schemaPronta = true;
   } catch (error) {
     console.error('Loja schema:', error);
