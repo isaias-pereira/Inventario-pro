@@ -11,19 +11,13 @@
  *
  * Em ambos os casos, `REBAIXA_EMAIL_TO` define o destinatário padrão e
  * `REBAIXA_EMAIL_COPY` define quem recebe cópia (Cc) de todos os envios.
+ * **Não existe cópia padrão**: sem `REBAIXA_EMAIL_COPY` nenhum Cc automático
+ * é enviado (cada pessoa pode adicionar o próprio e-mail no campo "Para").
  */
 
 import { createTransport } from 'nodemailer';
 
 export type MailProvider = 'resend' | 'smtp';
-
-/**
- * Cópia fixa de todas as rebaixas.
- *
- * O encarregado usa esse endereço para guardar uma cópia de cada planilha
- * enviada (no Thunderbird). É o padrão quando `REBAIXA_EMAIL_COPY` não existe.
- */
-export const DEFAULT_COPY_TO = 'isaiassilva@comper.com.br';
 
 export interface MailConfig {
   /** Provedor configurado; `null` quando o envio está indisponível. */
@@ -32,7 +26,7 @@ export interface MailConfig {
   from: string | null;
   /** Destinatário padrão (`REBAIXA_EMAIL_TO`). */
   defaultTo: string | null;
-  /** Cópia em Cc de todos os envios (`REBAIXA_EMAIL_COPY`). */
+  /** Cópia em Cc de todos os envios (`REBAIXA_EMAIL_COPY`); `null` quando a variável não existe. */
   copyTo?: string | null;
 }
 
@@ -62,7 +56,7 @@ export function mailerConfig(env: MailEnv = process.env): MailConfig {
   const smtpHost = (env.SMTP_HOST ?? '').trim();
   const from = (env.REBAIXA_EMAIL_FROM ?? env.SMTP_FROM ?? '').trim() || null;
   const defaultTo = (env.REBAIXA_EMAIL_TO ?? '').trim() || null;
-  const copyTo = (env.REBAIXA_EMAIL_COPY ?? '').trim() || DEFAULT_COPY_TO;
+  const copyTo = (env.REBAIXA_EMAIL_COPY ?? '').trim() || null;
 
   if (resendKey) return { provider: 'resend', from, defaultTo, copyTo };
   if (smtpHost) return { provider: 'smtp', from, defaultTo, copyTo };

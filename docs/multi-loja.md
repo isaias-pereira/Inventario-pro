@@ -165,8 +165,12 @@ O seed inicial liga os usuários existentes ao(s) admin(s) e roda uma única vez
 - O **remetente** segue outra ordem: a conta do próprio login
   (`email_envio`, quando existe e está ativa) e, na falta dela, a conta padrão
   do servidor (`REBAIXA_EMAIL_FROM`/SMTP das env vars).
-- A cópia em Cc (`REBAIXA_EMAIL_COPY`, padrão `isaiassilva@comper.com.br`)
-  continua valendo para todas as lojas.
+- A cópia em Cc só existe quando `REBAIXA_EMAIL_COPY` está definida nas env
+  vars da Vercel — **não há mais endereço padrão embutido** (o antigo
+  `DEFAULT_COPY_TO` foi removido em dez/2026 para não mandar cópia para um
+  e-mail pessoal de um acesso só). Sem a variável, nenhum Cc automático é
+  enviado em nenhuma loja; quem quiser receber cópia adiciona o próprio
+  e-mail no campo "Para".
 
 ### Rebaixa por usuário (dentro da loja)
 

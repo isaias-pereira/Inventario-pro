@@ -20,7 +20,6 @@ import {
   addressOf,
   buildResendPayload,
   copyNotInTo,
-  DEFAULT_COPY_TO,
   mailerConfig,
   sendMail,
   sendViaResend,
@@ -73,7 +72,7 @@ describe('configuração do e-mail', () => {
       provider: 'resend',
       from: null,
       defaultTo: null,
-      copyTo: DEFAULT_COPY_TO,
+      copyTo: null,
     });
   });
 
@@ -101,13 +100,13 @@ describe('configuração do e-mail', () => {
       provider: 'resend',
       from: 'rebaixa@empresa.com',
       defaultTo: 'comercial@empresa.com',
-      copyTo: DEFAULT_COPY_TO,
+      copyTo: null,
     });
   });
 
-  it('usa a cópia padrão quando não há REBAIXA_EMAIL_COPY', () => {
-    expect(DEFAULT_COPY_TO).toBe('isaiassilva@comper.com.br');
-    expect(mailerConfig({ SMTP_HOST: 'smtp.empresa.com' }).copyTo).toBe(DEFAULT_COPY_TO);
+  it('não manda cópia automática quando não há REBAIXA_EMAIL_COPY (sem padrão embutido)', () => {
+    expect(mailerConfig({ SMTP_HOST: 'smtp.empresa.com' }).copyTo).toBeNull();
+    expect(mailerConfig({}).copyTo).toBeNull();
   });
 
   it('aceita trocar a cópia pelo ambiente', () => {
@@ -119,8 +118,8 @@ describe('configuração do e-mail', () => {
 
 describe('cópia em Cc', () => {
   it('normaliza o endereço com nome', () => {
-    expect(addressOf('Isaias <isaiassilva@comper.com.br>')).toBe('isaiassilva@comper.com.br');
-    expect(addressOf('ISAIASSILVA@COMPER.COM.BR')).toBe('isaiassilva@comper.com.br');
+    expect(addressOf('Encarregado <enc@empresa.com>')).toBe('enc@empresa.com');
+    expect(addressOf('ENC@EMPRESA.COM')).toBe('enc@empresa.com');
   });
 
   it('mantém a cópia que ainda não está entre os destinatários', () => {

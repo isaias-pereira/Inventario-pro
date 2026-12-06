@@ -38,7 +38,7 @@ describe('configuração de e-mail', () => {
         enabled: true,
         provider: 'resend',
         defaultTo: 'comercial@empresa.com',
-        copyTo: 'isaiassilva@comper.com.br',
+        copyTo: 'copia@empresa.com',
       },
       error: null,
     });
@@ -47,7 +47,7 @@ describe('configuração de e-mail', () => {
       enabled: true,
       provider: 'resend',
       defaultTo: 'comercial@empresa.com',
-      copyTo: 'isaiassilva@comper.com.br',
+      copyTo: 'copia@empresa.com',
       remetente: null,
       contaPropria: false,
     });
@@ -85,7 +85,7 @@ describe('envio da planilha por e-mail', () => {
       data: {
         ok: true,
         to: 'comercial@empresa.com',
-        cc: 'isaiassilva@comper.com.br',
+        cc: 'copia@empresa.com',
         filename: 'solicitacao-rebaixa-2026-11-04.ods',
         itens: 12,
       },
@@ -104,7 +104,7 @@ describe('envio da planilha por e-mail', () => {
     expect(result).toEqual({
       ok: true,
       to: 'comercial@empresa.com',
-      cc: 'isaiassilva@comper.com.br',
+      cc: 'copia@empresa.com',
       filename: 'solicitacao-rebaixa-2026-11-04.ods',
       itens: 12,
       remetente: null,
