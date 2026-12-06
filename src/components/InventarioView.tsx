@@ -4,7 +4,7 @@ import { useData } from '@/contexts/DataContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { invokeFunction } from '@/lib/api';
 import {
-  ScanBarcode, PackageX, AlertCircle, ShoppingBasket, Plus, Download, Trash2, ClipboardList, Pencil, Check, X, Loader2, Undo2, ArrowDownAZ, ArrowDown01, ArrowUp01, RefreshCw, Filter, CheckCircle2, Eye, PauseCircle, AlertTriangle,
+  ScanBarcode, PackageX, AlertCircle, ShoppingBasket, Plus, Download, Trash2, ClipboardList, Pencil, Check, X, Loader2, Undo2, ArrowDownAZ, ArrowDown01, ArrowUp01, RefreshCw, Filter, CheckCircle2, Eye, PauseCircle, AlertTriangle, Play,
 } from 'lucide-react';
 import { formatQuantity, packagingBadge, packagingLabel, productUnit } from '@/lib/packaging';
 import {
@@ -64,16 +64,19 @@ const InventarioView = () => {
     setLoadingLotes(false);
   };
 
+  // Clicar na linha SEMPRE abre a consulta somente leitura (não troca de lote).
   const handleSelectLote = async (l: any) => {
     setLotesDialogOpen(false);
-    if (l.status === 'suspenso') {
-      const res = await resumeLote(l.numero);
-      if (!res.ok) { toast.error(res.error || 'Erro ao retomar lote'); return; }
-      toast.success(`Lote #${String(l.numero).padStart(3, '0')} retomado para edição`);
-    } else {
-      await viewLote(l.numero);
-      toast.success(`Visualizando lote #${String(l.numero).padStart(3, '0')}`);
-    }
+    await viewLote(l.numero);
+    toast.success(`Visualizando lote #${String(l.numero).padStart(3, '0')}`);
+  };
+
+  // Retomar só no botão próprio: suspende o lote aberto e volta a editar o suspenso.
+  const handleResumeLote = async (l: any) => {
+    setLotesDialogOpen(false);
+    const res = await resumeLote(l.numero);
+    if (!res.ok) { toast.error(res.error || 'Erro ao retomar lote'); return; }
+    toast.success(`Lote #${String(l.numero).padStart(3, '0')} retomado para edição`);
   };
 
   const handleFinalize = async () => {
@@ -409,7 +412,7 @@ const InventarioView = () => {
             <span className="ml-2 text-sm font-normal text-white/80 drop-shadow-[0_1px_5px_rgba(0,0,0,0.6)]">
               ({inventoryItems.length} {inventoryItems.length === 1 ? 'item' : 'itens'}
               {isViewing
-                ? ` — Lote #${String(viewingLote!.numero).padStart(3, '0')}${viewingLote!.nome ? ` ${viewingLote!.nome.toUpperCase()}` : ''} (finalizado)`
+                ? ` — Lote #${String(viewingLote!.numero).padStart(3, '0')}${viewingLote!.nome ? ` ${viewingLote!.nome.toUpperCase()}` : ''} (somente leitura)`
                 : currentLote != null
                   ? ` — Lote #${String(currentLote).padStart(3, '0')}${currentLoteNome ? ` ${currentLoteNome.toUpperCase()}` : ''}`
                   : ''}
@@ -824,6 +827,9 @@ const InventarioView = () => {
           <DialogHeader>
             <DialogTitle>Consultar lotes</DialogTitle>
           </DialogHeader>
+          <p className="text-xs text-muted-foreground -mt-2 mb-1 px-1">
+            Tocar na linha abre os itens para ver (somente leitura). Lote suspenso tem o botão <strong>Retomar</strong> para voltar a editar — isso suspende o lote que estiver aberto.
+          </p>
           <div className="max-h-[60vh] overflow-y-auto">
             {loadingLotes ? (
               <div className="flex items-center justify-center py-8">
@@ -836,10 +842,11 @@ const InventarioView = () => {
                 {lotesList.map((l) => {
                   const suspenso = l.status === 'suspenso';
                   return (
-                    <li key={l.numero}>
+                    <li key={l.numero} className="flex items-stretch">
                       <button
                         onClick={() => handleSelectLote(l)}
-                        className="w-full text-left py-3 px-2 hover:bg-muted flex items-center justify-between gap-3"
+                        className="flex-1 min-w-0 text-left py-3 px-2 hover:bg-muted flex items-center justify-between gap-3"
+                        title="Ver itens (somente leitura)"
                       >
                         <div className="min-w-0">
                           <p className="font-semibold flex items-center gap-1.5">
@@ -852,8 +859,20 @@ const InventarioView = () => {
                             {l.created_by ? ` · por ${l.created_by}` : ''}
                           </p>
                         </div>
-                        {suspenso ? <Pencil className="h-4 w-4 text-amber-600 shrink-0" /> : <Eye className="h-4 w-4 text-muted-foreground shrink-0" />}
+                        <Eye className="h-4 w-4 text-muted-foreground shrink-0" />
                       </button>
+                      {suspenso && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="shrink-0 h-auto px-2 gap-1 text-amber-600 hover:text-amber-700"
+                          onClick={() => handleResumeLote(l)}
+                          title={`Retomar lote #${String(l.numero).padStart(3, '0')} para edição`}
+                        >
+                          <Play className="h-4 w-4" />
+                          Retomar
+                        </Button>
+                      )}
                     </li>
                   );
                 })}
