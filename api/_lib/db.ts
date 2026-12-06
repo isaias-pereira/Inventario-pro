@@ -220,22 +220,30 @@ export function createSql(loja?: number): Sql {
 
     if (call.kind === 'batch') {
       const queriesWithLoja = withLojaSetting(call.queries);
+      // O SET LOCAL injetado entra como primeiro statement e o banco devolve um
+      // resultado para ele — descarta esse resultado para `results[i]` continuar
+      // correspondendo a `call.queries[i]` (quem chama não pode saber do SET LOCAL).
+      const stripLojaResult = (batch: BatchResult): BatchResult => (
+        Number.isInteger(loja) && batch.results.length === queriesWithLoja.length
+          ? { results: batch.results.slice(1) }
+          : batch
+      );
       if (driver) {
         try {
           const results = await driver.transaction((txn) =>
             queriesWithLoja.map((statement) => txn.query(statement.query, statement.params ?? [])),
           );
-          return {
+          return stripLojaResult({
             results: results.map((result) => ({
               rows: driverRows(result),
               rowCount: null,
             })),
-          };
+          });
         } catch (error) {
           throw driverError(error);
         }
       }
-      return gatewayQuery(queriesWithLoja, call.write);
+      return stripLojaResult(await gatewayQuery(queriesWithLoja, call.write));
     }
 
     if (driver) {
